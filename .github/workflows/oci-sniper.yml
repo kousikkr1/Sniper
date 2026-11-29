@@ -1,19 +1,13 @@
-name: OCI A1 Sniper
 
-# Safe for public repos:
-#  - every account-specific value is a SECRET (secrets are masked in logs, vars are not)
-#  - no pull_request trigger, so forks can never get the secrets
-#  - the script redacts OCIDs / IPs / emails from everything it prints
+name: OCI A1 Sniper
 
 on:
   schedule:
-    # Every 15 min. GitHub cron is best-effort and can start a few minutes late.
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: write # lets the job disable this workflow after success
 
 concurrency:
   group: oci-sniper
@@ -22,23 +16,31 @@ concurrency:
 jobs:
   snipe:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
 
-      - name: Try to launch instance
+      - name: Try to launch OCI instance
         id: snipe
+        timeout-minutes: 26
+
         env:
-          # --- secrets (account specific, never visible in logs) ---
+          # OCI credentials
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
           OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
@@ -49,21 +51,45 @@ jobs:
           OCI_IMAGE_OCID: ${{ secrets.OCI_IMAGE_OCID }}
           OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
           SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+
+          # Email notifications
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          # --- optional tuning (not secret, visible in logs) ---
+
+          # Instance configuration
           OCI_REGION: ${{ vars.OCI_REGION }}
           SHAPE: ${{ vars.SHAPE }}
           SHAPE_CONFIGS: ${{ vars.SHAPE_CONFIGS }}
           BOOT_VOLUME_GB: ${{ vars.BOOT_VOLUME_GB }}
           DISPLAY_NAME: ${{ vars.DISPLAY_NAME }}
-          RUN_MINUTES: ${{ vars.RUN_MINUTES }}
-          RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS }}
-        run: python oracle_sniper.py
 
-      - name: Disable this workflow (instance obtained)
-        if: steps.snipe.outputs.done == 'true'
+          # Retry configuration
+          RUN_MINUTES: "12"
+          RETRY_INTERVAL_SECONDS: "60"
+
+          # Real-time logs
+          PYTHONUNBUFFERED: "1"
+
+        run: python -u oracle_sniper.py
+
+      - name: Print execution summary
+        if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow disable oci-sniper.yml --repo "${{ github.repository }}"
+          INSTANCE_DONE: ${{ steps.snipe.outputs.done }}
+          STEP_OUTCOME: ${{ steps.snipe.outcome }}
+
+        run: |
+          echo "========================================"
+
+          if [ "$INSTANCE_DONE" = "true" ]; then
+            echo "Instance confirmed by Python script."
+            echo "Workflow will remain enabled."
+          else
+            echo "Instance not confirmed."
+            echo "Next scheduled run will retry."
+          fi
+
+          echo "Script outcome: $STEP_OUTCOME"
+          echo "Automatic workflow disabling: OFF"
+          echo "========================================"
